@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>접수함 · 거래정보 제공 검토 데스크</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><div class="logo">G</div><div><b>거래정보 제공<br>검토 데스크</b><small>금융실명법 제4조 형식 점검</small></div></div>
+    <nav class="nav">
+      <div class="label">업무</div>
+      <a href="index.html" class="on">▤ 접수함 <span class="count" data-count></span></a>
+      <button onclick="openNew()">＋ 새 요청 등록</button>
+    </nav>
+    <div class="foot">가상 데이터로 동작하는 포트폴리오 데모입니다. 실제 기관·인물과 관계없습니다.<br>모델 <span data-model>-</span></div>
+  </aside>
+
+  <main class="main">
+    <header class="top">
+      <div class="crumb">업무 › <b>접수함</b></div>
+      <div class="spacer"></div>
+      <span class="demo-flag">데모 환경 · 가상 문서</span>
+      <div class="user"><div class="av">담</div>담당자</div>
+    </header>
+
+    <section class="content">
+      <div class="page-head">
+        <div><h1>접수함</h1><p>수사기관·세무서·감독기관이 보낸 금융거래정보 제공 요청입니다. 자동 검토 결과를 보고 담당자가 최종 처리합니다.</p></div>
+        <div class="spacer"></div>
+        <button class="btn primary" onclick="openNew()">＋ 새 요청 등록</button>
+      </div>
+
+      <div class="kpis">
+        <div class="card kpi"><div class="k">담당자 확인 필요</div><div class="v" id="k-check">-</div></div>
+        <div class="card kpi"><div class="k">자동 검토 대기</div><div class="v" id="k-wait">-</div></div>
+        <div class="card kpi alert"><div class="k">처리 기한 지남</div><div class="v" id="k-late">-</div></div>
+        <div class="card kpi"><div class="k">처리 완료 (제공·보완·반려)</div><div class="v" id="k-done">-</div></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <div class="tabs" id="tabs"></div>
+          <div class="search"><input id="q" placeholder="기관, 명의인, 접수번호 검색"></div>
+        </div>
+        <table class="grid">
+          <thead><tr>
+            <th>접수번호</th><th>접수 일시</th><th>접수 경로</th><th>요청 기관</th><th>명의인</th>
+            <th>근거 유형</th><th>자동 판정</th><th>상태</th><th>처리 목표일</th>
+          </tr></thead>
+          <tbody id="rows"><tr class="empty-row"><td colspan="9">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-bg" id="modal">
+  <div class="card modal">
+    <h2>새 요청 등록</h2>
+    <div class="muted">요청서 본문을 붙여 넣으면 접수 후 바로 자동 검토합니다. (스캔본·전자영장은 글자를 읽어 들인 상태로 가정)</div>
+    <textarea id="newText" placeholder="금융거래정보 제공요구서 본문 …"></textarea>
+    <div class="row">
+      <span class="msg" id="newMsg"></span>
+      <button class="btn" onclick="closeNew()">취소</button>
+      <button class="btn primary" id="newBtn" onclick="submitNew()">접수하고 자동 검토</button>
+    </div>
+  </div>
+</div>
+<div class="toast"></div>
+
+<script src="common.js"></script>
+<script>
+let all = [], tab = "확인 필요";
+const TABS = {
+  "확인 필요": (r) => ["검토 대기", "검토 완료"].includes(r.status),
+  "전체": () => true,
+  "제공 완료": (r) => r.status === "제공 완료",
+  "보완 요청": (r) => r.status === "보완 요청",
+  "반려": (r) => r.status === "반려",
+};
+async function load() {
+  const d = await sideCount();
+  if (!d) { document.getElementById("rows").innerHTML = `<tr class="empty-row"><td colspan="9">서버에 연결하지 못했습니다</td></tr>`; return; }
+  all = d.items;
+  document.getElementById("k-check").innerHTML = `${d.counts["검토 완료"]}<small>건</small>`;
+  document.getElementById("k-wait").innerHTML = `${d.counts["검토 대기"]}<small>건</small>`;
+  document.getElementById("k-late").innerHTML = `${d.overdue}<small>건</small>`;
+  document.getElementById("k-done").innerHTML = `${d.counts["제공 완료"] + d.counts["보완 요청"] + d.counts["반려"]}<small>건</small>`;
+  render();
+}
+
+function render() {
+  document.getElementById("tabs").innerHTML = Object.keys(TABS).map((t) =>
+    `<button class="${t === tab ? "on" : ""}" onclick="tab='${t}';render()">${t}<span>${all.filter(TABS[t]).length}</span></button>`).join("");
+  const q = document.getElementById("q").value.trim();
+  const rows = all.filter(TABS[tab]).filter((r) => !q || [r.agency, r.holder, reqNo(r.id)].some((v) => (v || "").includes(q)));
+  document.getElementById("rows").innerHTML = rows.length ? rows.map((r) => `
+    <tr onclick="location.href='review.html?id=${r.id}'">
+      <td class="mono">${reqNo(r.id)}</td>
+      <td>${esc(r.received_at.slice(5).replace("-", "."))}</td>
+      <td>${channelTag(r.channel)}</td>
+      <td><b>${esc(r.agency || "자동 검토 전")}</b></td>
+      <td>${esc(r.holder || "—")}</td>
+      <td>${shortBasis(r.basis_label)}</td>
+      <td>${verdictText(r.verdict)}</td>
+      <td>${statusBadge(r.status)}</td>
+      <td>${dday(r.due_date, r.status)}</td>
+    </tr>`).join("") : `<tr class="empty-row"><td colspan="9">해당하는 요청이 없습니다</td></tr>`;
+}
+
+function openNew() { document.getElementById("modal").classList.add("show"); document.getElementById("newText").focus(); }
+function closeNew() { document.getElementById("modal").classList.remove("show"); }
+async function submitNew() {
+  const text = document.getElementById("newText").value.trim();
+  const btn = document.getElementById("newBtn"), msg = document.getElementById("newMsg");
+  if (text.length < 20) { msg.textContent = "요청서 본문을 붙여 넣어 주세요"; return; }
+  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 자동 검토 중…`;
+  msg.textContent = "항목 추출 → 규칙 판정 → 조문 검색 → 의견 작성 (5~10초)";
+  try {
+    const { id } = await api("/api/requests", { method: "POST", body: JSON.stringify({ text }) });
+    location.href = `review.html?id=${id}`;
+  } catch (e) { msg.textContent = e.message; btn.disabled = false; btn.textContent = "접수하고 자동 검토"; }
+}
+document.getElementById("q").addEventListener("input", render);
+document.addEventListener("keydown", (e) => e.key === "Escape" && closeNew());
+load();
+if (sessionStorage.getItem("openNew")) { sessionStorage.removeItem("openNew"); openNew(); }
+</script>
+</body>
+</html>

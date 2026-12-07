@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>요청 검토 · 거래정보 제공 검토 데스크</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><div class="logo">G</div><div><b>거래정보 제공<br>검토 데스크</b><small>금융실명법 제4조 형식 점검</small></div></div>
+    <nav class="nav">
+      <div class="label">업무</div>
+      <a href="index.html" class="on">▤ 접수함 <span class="count" data-count></span></a>
+      <a href="index.html#new" onclick="sessionStorage.setItem('openNew','1')">＋ 새 요청 등록</a>
+    </nav>
+    <div class="foot">가상 데이터로 동작하는 포트폴리오 데모입니다. 실제 기관·인물과 관계없습니다.<br>모델 <span data-model>-</span></div>
+  </aside>
+
+  <main class="main">
+    <header class="top">
+      <div class="crumb"><a href="index.html">접수함</a> › <b id="crumbNo">요청 검토</b></div>
+      <div class="spacer"></div>
+      <span class="demo-flag">데모 환경 · 가상 문서</span>
+      <div class="user"><div class="av">담</div>담당자</div>
+    </header>
+
+    <section class="content">
+      <div class="rv-head" id="head"></div>
+      <div class="split">
+        <div class="card">
+          <div class="pane-head"><h3>원본 문서</h3><div class="tabs" id="srcTabs"></div><div style="flex:1"></div>
+            <button class="btn" id="zoomBtn" onclick="toggleZoom()">확대</button></div>
+          <div class="viewer" id="viewer"></div>
+        </div>
+        <div class="card right" id="right"></div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast"></div>
+
+<script src="common.js"></script>
+<script>
+const id = new URLSearchParams(location.search).get("id");
+let R = null, srcMode = "scan", rtab = "checks";
+
+const STATUS_PILL = { "통과": "s-done", "보완": "s-fix", "거부": "s-reject", "주의": "s-fix", "참고": "s-check" };
+const cite = (html, bad) => html.replace(/\[근거:\s*([^\]]+)\]/g, (_, ids) =>
+  ids.split(",").map((x) => x.trim()).map((x) => `<span class="chip ${bad.includes(x) ? "bad" : ""}">${x}</span>`).join(""));
+
+async function load() {
+  sideCount();
+  try { R = await api(`/api/requests/${id}`); } catch (e) { document.getElementById("head").innerHTML = `<h1>${esc(e.message)}</h1>`; return; }
+  if (!R.scan_pages.length) srcMode = "text";
+  render();
+}
+
+function render() {
+  const r = R.result;
+  document.getElementById("crumbNo").textContent = reqNo(R.id);
+  document.getElementById("head").innerHTML = `
+    <a class="btn" href="index.html">← 접수함</a>
+    <h1>${reqNo(R.id)} · ${esc(R.agency || "자동 검토 전")}</h1>
+    ${statusBadge(R.status)}
+    <div class="meta">${channelTag(R.channel)}<span>접수 ${esc(R.received_at)}</span><span>처리 목표일 ${esc(R.due_date)}</span>
+      ${R.holder ? `<span>명의인 ${esc(R.holder)}</span>` : ""}</div>
+    <div style="flex:1"></div>
+    ${r ? `<button class="btn" id="rerunBtn" onclick="runReview()">↻ 다시 검토</button>` : ""}`;
+  renderSource();
+  renderRight();
+}
+
+function renderSource() {
+  const tabs = [];
+  if (R.scan_pages.length) tabs.push(["scan", `스캔 원본 ${R.scan_pages.length}쪽`]);
+  tabs.push(["text", R.scan_pages.length ? "읽어 들인 본문" : "본문"]);
+  document.getElementById("srcTabs").innerHTML = tabs.map(([k, t]) =>
+    `<button class="${k === srcMode ? "on" : ""}" onclick="srcMode='${k}';renderSource()">${t}</button>`).join("");
+  document.getElementById("zoomBtn").style.display = srcMode === "scan" ? "" : "none";
+  document.getElementById("viewer").innerHTML = srcMode === "scan"
+    ? R.scan_pages.map((p) => `<img src="/scans/${encodeURIComponent(p)}" alt="${esc(p)}">`).join("")
+    : `<div class="paper">${esc(R.doc_text)}</div>`;
+}
+function toggleZoom() {
+  const v = document.getElementById("viewer"); v.classList.toggle("zoom");
+  document.getElementById("zoomBtn").textContent = v.classList.contains("zoom") ? "맞춤" : "확대";
+}
+
+function renderRight() {
+  const el = document.getElementById("right"), r = R.result;
+  if (!r) {
+    el.innerHTML = `<div class="waiting"><div class="big">⏳</div><b>아직 자동 검토 전입니다</b>
+      <p>항목 추출(LLM) → 규칙 판정(코드) → 조문 검색 → 검토 의견(LLM) 순서로 진행합니다.</p>
+      <button class="btn primary" id="runBtn" onclick="runReview()">자동 검토 실행</button></div>`;
+    return;
+  }
+  const V = VERDICT[r.verdict], bad = r.opinion.invalid_citations || [];
+  const cnt = (s) => r.checks.filter((c) => c.status === s).length;
+  const tabs = [["checks", `점검 결과 ${r.checks.length}`], ["opinion", "검토 의견"], ["info", "추출 항목"],
+                ["laws", `근거 조문 ${r.provisions.length}`], ["history", `처리 이력 ${R.history.length}`]];
+  el.innerHTML = `
+    <div class="verdict" style="background:${V.bg};border:1px solid ${V.color}33">
+      <div class="ic" style="background:${V.color}">${V.icon}</div>
+      <div><div class="t" style="color:${V.color}">${esc(r.verdict)}</div><div class="d">${V.desc}</div></div>
+      <div class="who">판정 · 규칙 엔진<br>설명 · LLM<br>최종 처리 · 담당자</div>
+    </div>
+    <div class="facts">
+      <div class="fact"><div class="k">근거 유형</div><div class="v" title="${esc(r.basis_label)}">${shortBasis(r.basis_label)}</div></div>
+      <div class="fact"><div class="k">통과 / 보완 / 거부</div><div class="v">${cnt("통과")} / ${cnt("보완")} / ${cnt("거부")}</div></div>
+      <div class="fact"><div class="k">인용 검증</div><div class="v ${bad.length ? "v-no" : "v-ok"}">${bad.length ? "오류 " + bad.length : "통과"}</div></div>
+      <div class="fact"><div class="k">자동 검토 시간</div><div class="v">${r.seconds.total}초</div></div>
+    </div>
+    ${closedBanner()}
+    <div class="rtabs">${tabs.map(([k, t]) => `<button class="${k === rtab ? "on" : ""}" onclick="rtab='${k}';renderRight()">${t}</button>`).join("")}</div>
+    <div class="rbody">${tabBody(r, bad)}</div>
+    ${R.status === "검토 완료" ? decideBar(r) : ""}`;
+}
+
+function closedBanner() {
+  const last = [...R.history].reverse().find((h) => h.actor === "담당자");
+  if (!last) return "";
+  return `<div class="closed">${statusBadge(R.status)} &nbsp;<b>${esc(last.actor)}</b> · ${esc(last.at)}${last.note ? ` — ${esc(last.note)}` : ""}</div>`;
+}
+
+function tabBody(r, bad) {
+  if (rtab === "checks") return r.checks.map((c) => `
+    <div class="check"><span class="badge plain ${STATUS_PILL[c.status] || "s-wait"}">${esc(c.status)}</span>
+      <div><div class="n">${esc(c.name)}</div><div class="dt">${esc(c.detail)}</div>
+      ${c.refs.length ? `<div class="rf">${c.refs.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}</div></div>`).join("");
+  if (rtab === "opinion") return `
+    <div class="note-llm" style="margin-top:0">LLM 이 규칙 판정 결과를 설명한 글입니다. 판정은 바꾸지 않으며, 넘겨준 조문만 인용할 수 있습니다.</div>
+    <div class="opinion">${cite(esc(r.opinion.text), bad).replace(/\n/g, "<br>")}</div>
+    ${bad.length ? `<div class="closed" style="margin:10px 0 0;color:#B42318">목록에 없는 조문 인용: ${esc(bad.join(", "))}</div>` : ""}`;
+  if (rtab === "info") {
+    const i = r.info, w = i.warrant || {}, d = i.deferral || {};
+    const person = (p) => [p?.position, p?.name].filter(Boolean).join(" ");
+    const period = (a, b) => (a || b ? `${a || "?"} ~ ${b || "?"}` : "");
+    const items = [["문서 종류", i.doc_type], ["요청 기관", i.agency], ["기관 분류", i.agency_type], ["요청일", i.request_date],
+      ["명의인", i.holder_name], ["명의인 식별정보", i.holder_id], ["요구 기간", period(i.period_start, i.period_end)],
+      ["사용 목적", i.purpose], ["요구 정보", i.requested_info], ["문서에 적힌 법적 근거", (i.legal_basis_text || []).join(" / ")],
+      ["담당자", person(i.officer)], ["책임자", person(i.supervisor)]];
+    if (i.warrant) items.push(["영장 발부 법원", w.court], ["영장 유효기간", w.valid_until], ["영장 대상자", w.target_name],
+      ["영장 허용 기간", period(w.period_start, w.period_end)], ["영장 거래정보등의 내용", w.info_scope],
+      ["영장 수색 장소", w.search_place], ["별지", w.place_refers_attachment ? (w.attachment_text || "") : "해당 없음"],
+      ["판사 서명날인", w.judge_seal]);
+    const c = i.consent;
+    if (c) items.push(["동의서 명의인", c.holder_name], ["제공받을 자", c.recipient], ["제공할 금융회사", c.provider],
+      ["동의 범위", c.scope], ["동의 목적", c.purpose], ["거부권·불이익 안내", c.refusal_notice ? "있음" : ""],
+      ["동의서 작성일", c.written_date], ["동의서 유효기간", c.valid_until], ["명의인 서명", c.signature]);
+    if ((i.accounts || []).length) items.push(["대상 계좌", i.accounts.join(", ")]);
+    if (d.requested) items.push(["통보 유예 사유", d.reason], ["통보 유예 기간", d.months ? d.months + "개월" : ""]);
+    return `<table class="kv">${items.map(([k, v]) => `<tr><td class="k">${k}</td>${v ? `<td>${esc(v)}</td>` : `<td class="miss">문서에 없음</td>`}</tr>`).join("")}</table>
+      <div class="note-llm">LLM 이 원문에서 뽑은 값입니다. 문서에 없는 항목은 추측하지 않고 비워 둡니다.</div>`;
+  }
+  if (rtab === "laws") return r.provisions.map((p) => `
+    <details class="law"><summary>${esc(p.ref)}</summary><div>${esc(p.text)}<small>시행일 ${esc(p.effective_date)} · ${esc(p.source)}</small></div></details>`).join("");
+  return `<ul class="timeline">${R.history.map((h) => `
+    <li class="${h.actor === "담당자" ? "human" : ""}"><div class="a">${esc(h.action)} <span class="w">· ${esc(h.actor)} · ${esc(h.at)}</span></div>
+    ${h.note ? `<div class="nt">${esc(h.note)}</div>` : ""}</li>`).join("")}</ul>`;
+}
+
+function decideBar(r) {
+  const suggest = VERDICT[r.verdict].action;
+  const issue = r.checks.find((c) => ["거부", "보완"].includes(c.status));
+  const btn = (s, cls, label) => `<button class="btn ${cls} ${s === suggest ? "suggest" : ""}" onclick="decide('${s}')">${label}</button>`;
+  return `<div class="decide">
+    <textarea id="note" placeholder="처리 메모 (보완 요청·반려는 사유 필수)">${issue ? esc(issue.detail) : ""}</textarea>
+    <div class="row"><span class="hint">자동 판정 기준 권장: <b>${esc(suggest)}</b> · 최종 결정은 담당자가 원본을 보고 합니다</span>
+      ${btn("반려", "red", "반려")}${btn("보완 요청", "amber", "보완 요청")}${btn("제공 완료", "green", "제공 승인")}</div></div>`;
+}
+
+async function decide(status) {
+  const note = document.getElementById("note").value;
+  if (status === "제공 완료" && R.result.verdict !== "형식 요건 충족" &&
+      !confirm(`자동 판정은 '${R.result.verdict}'입니다. 그래도 제공 승인하시겠습니까?`)) return;
+  try {
+    R = await api(`/api/requests/${id}/decision`, { method: "POST", body: JSON.stringify({ status, note }) });
+    rtab = "history"; render(); sideCount(); toast(`${status} 처리했습니다`);
+  } catch (e) { toast(e.message); }
+}
+
+async function runReview() {
+  const b = document.getElementById("runBtn") || document.getElementById("rerunBtn");
+  if (b) { b.disabled = true; b.innerHTML = `<span class="spin" style="border-top-color:#1F4E8C"></span> 검토 중…`; }
+  try { R = await api(`/api/requests/${id}/review`, { method: "POST" }); rtab = "checks"; render(); sideCount(); toast("자동 검토를 마쳤습니다"); }
+  catch (e) { toast(e.message); if (b) { b.disabled = false; b.textContent = "자동 검토 실행"; } }
+}
+load();
+</script>
+</body>
+</html>
